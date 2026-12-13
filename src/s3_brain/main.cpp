@@ -16,7 +16,7 @@
 
 const char* WIFI_SSID     = "realme narzo 60 X";
 const char* WIFI_PASSWORD = "987654321";
-const char* GEMINI_KEY    = "AQ.Ab8RN6IIg02MxsI4ahMSt7e1xpBuzT5v8ApLqRL1KL9rvvoKDQ";
+const char* GEMINI_KEY    = "AQ.Ab8RN6II5v8ApLqRL1KL9rvvoKDQ";
 
 SPIClass spiTFT(FSPI);
 Adafruit_ST7735 tft = Adafruit_ST7735(&spiTFT, S3_TFT_CS, S3_TFT_DC, S3_TFT_RST);

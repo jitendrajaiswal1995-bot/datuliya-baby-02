@@ -16,13 +16,19 @@ jobs:
       - name: Install PlatformIO
         run: pip install -U platformio
       - name: Build All 3 Boards
-        run: pio run
+        run: |
+          pio run -e datuliya02_s3_brain
+          pio run -e datuliya02_nodemcu_chassis
+          pio run -e datuliya02_cam_vision
+      - name: Prepare Clean Bin Files
+        run: |
+          mkdir -p firmwares
+          cp .pio/build/datuliya02_s3_brain/firmware.bin firmwares/1_s3_brain.bin
+          cp .pio/build/datuliya02_nodemcu_chassis/firmware.bin firmwares/2_nodemcu_chassis.bin
+          cp .pio/build/datuliya02_cam_vision/firmware.bin firmwares/3_cam_vision.bin
       - name: Upload Firmware Binaries
         uses: actions/upload-artifact@v4
         with:
-          name: datuliya02-firmwares
-          path: |
-            .pio/build/datuliya02_s3_brain/firmware.bin
-            .pio/build/datuliya02_nodemcu_chassis/firmware.bin
-            .pio/build/datuliya02_cam_vision/firmware.bin
-            
+          name: datuliya02-all-3-boards
+          path: firmwares/*.bin
+          

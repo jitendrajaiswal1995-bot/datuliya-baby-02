@@ -616,4 +616,50 @@ void loop() {
   }
 
   int sMax = 0, sMin = 4095; unsigned long t0 = millis();
-  while (millis() - t0 < 50) { int v = analogRead(S3_MIC_PIN); if (v > sMax) sMax = v; if (v < sMin) sMin =
+    int sMax = 0, sMin = 4095; unsigned long t0 = millis();
+  while (millis() - t0 < 50) {
+    int v = analogRead(S3_MIC_PIN);
+    if (v > sMax) sMax = v;
+    if (v < sMin) sMin = v;
+  }
+  int lvl = sMax - sMin;
+
+  int vu = map(constrain(lvl, 0, 2000), 0, 2000, 0, 4);
+  if (vu != lastVuSent) {
+    Serial1.println(String(CMD_VU_LEVEL) + String(vu));
+    lastVuSent = vu;
+    if (vu > 1) setMatrixEqualizer(vu + 2);
+  }
+
+  int barW = map(constrain(lvl, 0, 2200), 0, 2200, 2, 148);
+  tft.fillRect(6, 121, 148, 5, ST77XX_BLACK);
+  tft.fillRect(6, 121, barW, 5, ST77XX_YELLOW);
+
+  bool hT = (touchRead(S3_TOUCH_HEAD) > headTouchTh);
+  bool bT = (touchRead(S3_TOUCH_BODY) > bodyTouchTh);
+  bool vT = (touchRead(S3_TOUCH_VISION) > visionTouchTh);
+  int actTh = (millis() < followUpUntil) ? (micBaseline + (micSensitivity / 2)) : (micBaseline + micSensitivity);
+
+  if (vT) {
+    drawEmoFace(3, "VISION TOUCH!", ST77XX_MAGENTA, "Camera se dekh raha hu...", false);
+    Serial2.println("CAM:VISION_AI");
+    delay(1000);
+  } else if (bT) {
+    drawEmoFace(1, "GUDGUDI!", ST77XX_MAGENTA, "Haha! Gudgudi hui!", true);
+    setMatrixHeart();
+    playTone(950, 80); delay(30); playTone(1200, 100);
+    moveBothArms(150, 1, 1, 2);
+    moveBothArms(150, -1, -1, 2);
+    delay(800);
+    lastAutoMove = millis();
+  } else if (lvl > actTh || hT) {
+    listenAndAsk();
+    lastAutoMove = millis();
+    delay(600);
+  } else if (animStyle == 0 && millis() > followUpUntil && (millis() - lastAutoMove > nextAutoInt)) {
+    doAutonomousNakhre();
+  }
+
+  delay(40);
+}
+

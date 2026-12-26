@@ -616,7 +616,7 @@ void loop() {
   }
 
   int sMax = 0, sMin = 4095; unsigned long t0 = millis();
-    int sMax = 0, sMin = 4095; unsigned long t0 = millis();
+  
   while (millis() - t0 < 50) {
     int v = analogRead(S3_MIC_PIN);
     if (v > sMax) sMax = v;

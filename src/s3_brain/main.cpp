@@ -292,6 +292,13 @@ void doAutonomousNakhre() {
 }
 // ==================== FREERTOS PART 1 END ====================
 // ==================== FREERTOS PART 2 START ====================
+bool mpuConnected = false;
+
+bool detectMPU6050() {
+  Wire.beginTransmission(0x68);
+  return (Wire.endTransmission() == 0);
+}
+
 void setupWebServer() {
   s3Server.on("/", HTTP_GET, []() {
     String ip = WiFi.localIP().toString();
@@ -300,7 +307,7 @@ void setupWebServer() {
     h += "input,select{width:100%;padding:9px;margin:4px 0 10px;border-radius:6px;border:1px solid #333;background:#12141a;color:#fff;box-sizing:border-box;}";
     h += ".btn{display:inline-block;padding:9px 12px;border-radius:6px;text-decoration:none;font-weight:bold;color:#fff;margin:3px;}";
     h += "button{width:100%;background:#00c853;color:#fff;padding:12px;border:none;border-radius:8px;font-size:16px;font-weight:bold;}</style></head><body>";
-    h += "<h2>Datuliya AI (FreeRTOS Dual-Core)</h2><p>Temp: <b>" + String(roomTemp,1) + "C</b> | Hum: <b>" + String(roomHum,0) + "%</b> | Dist: <b>" + String(readUltrasonicCM()) + "cm</b></p>";
+    h += "<h2>Datuliya AI Control</h2><p>Temp: <b>" + String(roomTemp,1) + "C</b> | Dist: <b>" + String(readUltrasonicCM()) + "cm</b></p>";
 
     h += "<div class='box'><h3>1. Gate, Kids Learning & Vision</h3>";
     h += "<a class='btn' style='background:#00b0ff;' href='/gate/open'>OPEN GATE</a>";
@@ -330,7 +337,7 @@ void setupWebServer() {
     h += "<input type='number' name='gopen' value='" + String(gateOpenAngle) + "'><input type='number' name='gclose' value='" + String(gateCloseAngle) + "'>";
     h += "<input type='text' name='gopenurl' value='" + gateOpenUrl + "' placeholder='External Gate Open URL'>";
     h += "<input type='text' name='gcloseurl' value='" + gateCloseUrl + "' placeholder='External Gate Close URL'>";
-    h += "<select name='bt'><option value='1'" + String(btEnabled?" selected":"") + ">BT ON</option><option value='0'" + String(!btEnabled?" selected":"") + ">BT OFF</option></select>";
+    h += "<select name='bt'><option value='0'" + String(!btEnabled?" selected":"") + ">BT OFF</option><option value='1'" + String(btEnabled?" selected":"") + ">BT ON</option></select>";
     h += "<input type='text' name='btname' value='" + btName + "'></div>";
 
     h += "<div class='box'><h3>5. Mic (" + String(micSensitivity) + ") & Graphics</h3>";
@@ -496,7 +503,6 @@ void listenAndAsk() {
     while (micros() - t0 < stepUs);
   }
   playTone(620, 90);
-  // Core 1 eyes keep blinking while Core 0 fetches answer!
   setFaceState(0, "SOCH RAHA HU...", ST77XX_YELLOW, "Live data la raha hu...", false);
 
   size_t b64Max = ((wavSize + 2) / 3) * 4 + 8;
@@ -556,9 +562,6 @@ void handleCamSerial() {
   }
 }
 
-// =========================================================
-// CORE 0 TASK: AI, NETWORK, WEB SERVER & CAM STREAMING
-// =========================================================
 void aiNetworkTask(void* pvParameters) {
   for (;;) {
     ArduinoOTA.handle();
@@ -573,10 +576,11 @@ void aiNetworkTask(void* pvParameters) {
   }
 }
 
-// =========================================================
-// CORE 1 TASK: SMOOTH EMO EYES, SENSORS, TOUCH & SAFETY
-// =========================================================
 void faceSensorTask(void* pvParameters) {
+  int lastDrawnEmo = -1;
+  bool lastDrawnBlink = false;
+  bool lastDrawnMouth = false;
+
   for (;;) {
     if (millis() - lastDhtRead > 10000) {
       lastDhtRead = millis();
@@ -593,28 +597,31 @@ void faceSensorTask(void* pvParameters) {
       vTaskDelay(pdMS_TO_TICKS(350));
     }
 
-    if (checkRobotTilted()) {
+    // Only query MPU6050 if physically connected (Prevents I2C lockup reboot!)
+    if (mpuConnected && checkRobotTilted()) {
       setFaceState(2, "GIR RAHA HU!", ST77XX_ORANGE, "Bachao! Seedha pakdo!", true);
       renderCurrentFace();
       if (!isBusyAudio) playTone(1100, 120);
       vTaskDelay(pdMS_TO_TICKS(450));
     }
 
-    // Continuous smooth blinking even while Core 0 is thinking!
     if (millis() - lastEyeAnim > 3200) {
       lastEyeAnim = millis();
       isBlinking = true;
       if (!isBusyAudio && millis() > followUpUntil) {
         int emo = (animStyle == 2) ? 1 : (animStyle == 3 ? 4 : 0);
-        setFaceState(emo, "DATULIYA 02", ST77XX_CYAN, "IP:" + WiFi.localIP().toString() + " | " + String(roomTemp, 0) + "C", false);
+        String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "No WiFi";
+        setFaceState(emo, "DATULIYA 02", ST77XX_CYAN, "IP:" + ipStr + " | " + String(roomTemp, 0) + "C", false);
       }
       renderCurrentFace();
       vTaskDelay(pdMS_TO_TICKS(110));
       isBlinking = false;
       eyeLookOffset = (animStyle == 0) ? random(-8, 9) : 0;
       renderCurrentFace();
-    } else {
+      lastDrawnEmo = uiEmotion; lastDrawnBlink = isBlinking; lastDrawnMouth = uiMouthOpen;
+    } else if (uiEmotion != lastDrawnEmo || isBlinking != lastDrawnBlink || uiMouthOpen != lastDrawnMouth || (uiTag + "|" + uiMsg) != lastMsgDrawn) {
       renderCurrentFace();
+      lastDrawnEmo = uiEmotion; lastDrawnBlink = isBlinking; lastDrawnMouth = uiMouthOpen;
     }
 
     int sMax = 0, sMin = 4095; unsigned long t0 = millis();
@@ -624,8 +631,11 @@ void faceSensorTask(void* pvParameters) {
     int vu = map(constrain(lvl, 0, 2000), 0, 2000, 0, 4);
     if (vu != lastVuSent) { Serial1.println(String(CMD_VU_LEVEL) + String(vu)); lastVuSent = vu; if (vu > 1 && !isBusyAudio) setMatrixEqualizer(vu + 2); }
 
-    int barW = map(constrain(lvl, 0, 2200), 0, 2200, 2, 148);
-    tft.fillRect(6, 121, 148, 5, ST77XX_BLACK); tft.fillRect(6, 121, barW, 5, ST77XX_YELLOW);
+    if (xSemaphoreTake(tftMutex, pdMS_TO_TICKS(15)) == pdTRUE) {
+      int barW = map(constrain(lvl, 0, 2200), 0, 2200, 2, 148);
+      tft.fillRect(6, 121, 148, 5, ST77XX_BLACK); tft.fillRect(6, 121, barW, 5, ST77XX_YELLOW);
+      xSemaphoreGive(tftMutex);
+    }
 
     if (!isBusyAudio && !triggerVoiceReq) {
       bool hT = (touchRead(S3_TOUCH_HEAD) > headTouchTh), bT = (touchRead(S3_TOUCH_BODY) > bodyTouchTh), vT = (touchRead(S3_TOUCH_VISION) > visionTouchTh);
@@ -639,69 +649,4 @@ void faceSensorTask(void* pvParameters) {
         setMatrixHeart(); playTone(950, 80); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1200, 100);
         moveBothArms(150, 1, 1, 2); moveBothArms(150, -1, -1, 2);
         lastAutoMove = millis();
-      } else if (lvl > actTh || hT) {
-        triggerVoiceReq = true;
-      } else if (animStyle == 0 && millis() > followUpUntil && (millis() - lastAutoMove > nextAutoInt)) {
-        doAutonomousNakhre();
-      }
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(35));
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-  Serial1.begin(9600, SERIAL_8N1, S3_NODE_RX, S3_NODE_TX);
-  Serial2.begin(115200, SERIAL_8N1, S3_CAM_RX, S3_CAM_TX);
-  tftMutex = xSemaphoreCreateMutex();
-
-  prefs.begin("datuliya", false);
-  wifiSsid = prefs.getString("ssid", wifiSsid); wifiPass = prefs.getString("pass", wifiPass);
-  geminiKey = prefs.getString("apikey", ""); micSensitivity = prefs.getInt("mic", 850);
-  eyeTheme = prefs.getInt("color", 0); animStyle = prefs.getInt("anim", 0);
-  gfxBrightness = prefs.getInt("bright", 255); btEnabled = prefs.getBool("bt", true);
-  btName = prefs.getString("btname", "Datuliya-AI-02");
-  gateOpenAngle = prefs.getInt("gopen", 150); gateCloseAngle = prefs.getInt("gclose", 90);
-  gateOpenUrl = prefs.getString("gopenurl", ""); gateCloseUrl = prefs.getString("gcloseurl", "");
-
-  analogReadResolution(12);
-  spiTFT.begin(S3_TFT_SCLK, -1, S3_TFT_MOSI, S3_TFT_CS);
-  tft.initR(INITR_BLACKTAB); tft.setRotation(1); tft.fillScreen(ST77XX_BLACK);
-
-  matrix.begin(); matrix.setBrightness(gfxBrightness);
-  neckServo.attach(S3_NECK_SERVO); neckServo.write(gateCloseAngle);
-  setupSteppers(); setupI2SSpeaker(); setupSensors(); applyBluetoothState();
-
-  setFaceState(1, "NAMASTE!", ST77XX_GREEN, "Namaste Datuliya baby!", true);
-  renderCurrentFace(); setMatrixHeart(); playTone(523, 120); delay(30); playTone(1046, 200);
-
-  WiFi.mode(WIFI_STA); WiFi.setSleep(false); WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
-  while (WiFi.status() != WL_CONNECTED) delay(400);
-  WiFi.setTxPower(WIFI_POWER_19_5dBm);
-  configTime(19800, 0, "pool.ntp.org", "google.com");
-  MDNS.begin("datuliya02"); setupWebServer();
-  ArduinoOTA.setHostname("datuliya02-s3"); ArduinoOTA.begin();
-
-  int sMax = 0, sMin = 4095; unsigned long t0 = millis();
-  while (millis() - t0 < 400) { int v = analogRead(S3_MIC_PIN); if (v > sMax) sMax = v; if (v < sMin) sMin = v; }
-  micBaseline = sMax - sMin;
-
-  long sH = 0, sB = 0, sV = 0;
-  for (int i = 0; i < 20; i++) { sH += touchRead(S3_TOUCH_HEAD); sB += touchRead(S3_TOUCH_BODY); sV += touchRead(S3_TOUCH_VISION); delay(10); }
-  headTouchTh = (sH/20) + 15000; bodyTouchTh = (sB/20) + 15000; visionTouchTh = (sV/20) + 15000;
-
-  Serial2.println("CAM:GET_LIST");
-  String rMsg = (geminiKey.length() < 8) ? ("Set Key: http://" + WiFi.localIP().toString()) : ("IP: " + WiFi.localIP().toString() + " | Dual-Core Ready!");
-  setMatrixSmile(matrix.Color(0, 200, 255));
-  setFaceState(1, "READY!", ST77XX_CYAN, rMsg, false);
-
-  // Launch Dual-Core FreeRTOS Tasks
-  xTaskCreatePinnedToCore(aiNetworkTask, "AI_Net_Core0", 12288, NULL, 1, NULL, 0);
-  xTaskCreatePinnedToCore(faceSensorTask, "Face_Sens_Core1", 8192, NULL, 2, NULL, 1);
-}
-
-void loop() {
-  vTaskDelay(pdMS_TO_TICKS(1000)); // Handled completely by FreeRTOS Core 0 & Core 1 tasks
-}
-// ==================== FREERTOS PART 2 END ====================
+      } else if (lvl > 

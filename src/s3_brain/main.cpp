@@ -1,4 +1,4 @@
-// ==================== PART 1 START ====================
+// ==================== FREERTOS PART 1 START ====================
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -45,6 +45,18 @@ Adafruit_NeoPixel matrix(S3_MATRIX_COUNT, S3_MATRIX_PIN, NEO_GRB + NEO_KHZ800);
 Servo neckServo;
 DHT dht(S3_DHT_PIN, DHT11);
 
+// FreeRTOS Mutex & Shared Face State (Zero Screen Corruption)
+SemaphoreHandle_t tftMutex;
+volatile int uiEmotion = 1;
+volatile bool uiMouthOpen = false;
+String uiTag = "READY!";
+uint16_t uiTagCol = ST77XX_CYAN;
+String uiMsg = "Booting...";
+volatile bool triggerVoiceReq = false;
+volatile bool triggerAbcReq   = false;
+volatile bool trigger123Req   = false;
+volatile bool isBusyAudio     = false;
+
 #define SAMPLE_RATE 8000
 #define NUM_SAMPLES 16000
 int micBaseline = 400, headTouchTh = 60000, bodyTouchTh = 60000, visionTouchTh = 60000, lastVuSent = -1;
@@ -58,7 +70,6 @@ String learnedProfile = "Baby ki umar 1.4 saal hai. Naam Datuliya hai.";
 
 const int stepSeq[8][4] = {{1,0,0,0},{1,1,0,0},{0,1,0,0},{0,1,1,0},{0,0,1,0},{0,0,1,1},{0,0,0,1},{1,0,0,1}};
 
-// 5x7 Matrix Font (0-25: A-Z, 26-35: 0-9)
 const uint8_t font5x7[36][5] = {
   {0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},{0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x22,0x1C},
   {0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},{0x3E,0x41,0x49,0x49,0x7A},{0x7F,0x08,0x08,0x08,0x7F},
@@ -79,9 +90,14 @@ const char* abcWords[26] = {
 };
 const char* numWords[10] = {"1 - Ek","2 - Do","3 - Teen","4 - Chaar","5 - Paanch","6 - Chhah","7 - Saat","8 - Aath","9 - Nau","10 - Das"};
 
-// =========================================================
-// HARDWARE & SENSORS
-// =========================================================
+// Thread-Safe UI State Setter
+void setFaceState(int emo, const char* tag, uint16_t col, String msg, bool mouth) {
+  if (xSemaphoreTake(tftMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    uiEmotion = emo; uiTag = String(tag); uiTagCol = col; uiMsg = msg; uiMouthOpen = mouth;
+    xSemaphoreGive(tftMutex);
+  }
+}
+
 void setupSensors() {
   pinMode(S3_US_TRIG, OUTPUT); pinMode(S3_US_ECHO, INPUT); pinMode(S3_US_AUX, INPUT);
   dht.begin();
@@ -120,7 +136,7 @@ void moveBothArms(int steps, int d1, int d2, int ms = 2) {
   for (int s = 0; s < steps; s++) {
     if (d1) { i1 = (i1 + d1 + 8) % 8; for (int i = 0; i < 4; i++) digitalWrite(p1[i], stepSeq[i1][i]); }
     if (d2) { i2 = (i2 + d2 + 8) % 8; for (int i = 0; i < 4; i++) digitalWrite(p2[i], stepSeq[i2][i]); }
-    delay(ms);
+    vTaskDelay(pdMS_TO_TICKS(ms));
   }
   for (int i = 0; i < 4; i++) { digitalWrite(p1[i], LOW); digitalWrite(p2[i], LOW); }
 }
@@ -160,9 +176,6 @@ void setGateState(bool openIt) {
   if (u.length() > 8) { WiFiClient c; HTTPClient h; h.setTimeout(2500); if (h.begin(c, u)) { h.GET(); h.end(); } }
 }
 
-// =========================================================
-// LED MATRIX & HD EMO DISPLAY
-// =========================================================
 void drawMatrixGlyph(int idx, uint32_t col) {
   matrix.clear();
   if (idx >= 0 && idx < 36) {
@@ -201,7 +214,12 @@ uint16_t getEyeColor() {
   return (eyeTheme == 1) ? 0xF81F : (eyeTheme == 2 ? 0x07E0 : (eyeTheme == 3 ? 0xFFE0 : 0x07FF));
 }
 
-void drawEmoFace(int emo, const char* tag, uint16_t tagCol, const char* msg, bool mouthOpen) {
+void renderCurrentFace() {
+  int emo; String tag, msg; uint16_t tagCol; bool mouthOpen;
+  if (xSemaphoreTake(tftMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+  emo = uiEmotion; tag = uiTag; tagCol = uiTagCol; msg = uiMsg; mouthOpen = uiMouthOpen;
+  xSemaphoreGive(tftMutex);
+
   tft.fillRect(0, 0, 160, 52, ST77XX_BLACK);
   uint16_t eCol = getEyeColor();
   int lx = 24 + eyeLookOffset, rx = 92 + eyeLookOffset, ew = 44, eh = 30;
@@ -225,7 +243,7 @@ void drawEmoFace(int emo, const char* tag, uint16_t tagCol, const char* msg, boo
   else if (mouthOpen) { tft.fillRoundRect(68, 37, 24, 12, 6, ST77XX_RED); tft.fillRoundRect(73, 44, 14, 4, 2, 0xFBAE); }
   else { tft.drawCircle(80, 39, 7, eCol); tft.fillRect(71, 31, 19, 8, ST77XX_BLACK); }
 
-  String hdr = String(tag) + "|" + String(msg);
+  String hdr = tag + "|" + msg;
   if (hdr != lastMsgDrawn) {
     lastMsgDrawn = hdr;
     tft.fillRect(0, 52, 160, 68, ST77XX_BLACK);
@@ -233,53 +251,47 @@ void drawEmoFace(int emo, const char* tag, uint16_t tagCol, const char* msg, boo
     tft.drawFastHLine(6, 64, 148, 0x3186);
     tft.setTextColor(ST77XX_WHITE);
     int cx = 6, cy = 68; tft.setCursor(cx, cy);
-    for (int i = 0; msg[i] != '\0'; i++) {
+    for (unsigned int i = 0; i < msg.length(); i++) {
       if (msg[i] == '\n' || cx + 6 > 154) { cx = 6; cy += 10; if (cy > 116) break; tft.setCursor(cx, cy); if (msg[i] == ' ' || msg[i] == '\n') continue; }
       tft.print(msg[i]); cx += 6;
     }
   }
 }
 
-// =========================================================
-// KIDS LEARNING (A-Z & 1-10) & AUTONOMOUS NAKHRE
-// =========================================================
 void playKidsABC() {
   int n[] = {523,587,659,698,784,880,988,1046};
   for (int i = 0; i < 26; i++) {
     drawMatrixGlyph(i, matrix.gamma32(matrix.ColorHSV(i * 2500)));
-    drawEmoFace(1, "KIDS ABC LEARN", ST77XX_YELLOW, abcWords[i], true);
-    playTone(n[i % 8], 130); delay(30); playTone(n[(i + 2) % 8], 150);
-    drawEmoFace(1, "KIDS ABC LEARN", ST77XX_YELLOW, abcWords[i], false);
+    setFaceState(1, "KIDS ABC LEARN", ST77XX_YELLOW, abcWords[i], true);
+    playTone(n[i % 8], 130); vTaskDelay(pdMS_TO_TICKS(30)); playTone(n[(i + 2) % 8], 150);
+    setFaceState(1, "KIDS ABC LEARN", ST77XX_YELLOW, abcWords[i], false);
     if (i % 4 == 0) moveBothArms(80, 1, -1, 2);
-    s3Server.handleClient(); delay(300);
+    vTaskDelay(pdMS_TO_TICKS(300));
   }
-  setMatrixHeart(); lastMsgDrawn = "";
+  setMatrixHeart();
 }
 
 void playKids123() {
   int n[] = {523,587,659,698,784,880,988,1046,1175,1318};
   for (int i = 0; i < 10; i++) {
     drawMatrixGlyph(i == 9 ? 27 : (27 + i), matrix.gamma32(matrix.ColorHSV(i * 6000)));
-    drawEmoFace(1, "KIDS 123 COUNT", ST77XX_GREEN, numWords[i], true);
-    playTone(n[i], 150); delay(40); playTone(n[i] + 150, 150);
-    drawEmoFace(1, "KIDS 123 COUNT", ST77XX_GREEN, numWords[i], false);
-    moveBothArms(70, 1, 1, 2); delay(350);
+    setFaceState(1, "KIDS 123 COUNT", ST77XX_GREEN, numWords[i], true);
+    playTone(n[i], 150); vTaskDelay(pdMS_TO_TICKS(40)); playTone(n[i] + 150, 150);
+    setFaceState(1, "KIDS 123 COUNT", ST77XX_GREEN, numWords[i], false);
+    moveBothArms(70, 1, 1, 2); vTaskDelay(pdMS_TO_TICKS(350));
   }
-  setMatrixHeart(); lastMsgDrawn = "";
+  setMatrixHeart();
 }
 
 void doAutonomousNakhre() {
   int m = random(1, 5);
-  if (m == 1) { drawEmoFace(2, "EMO NAKHRE", ST77XX_ORANGE, "Hmph! Mujhse baat nahi ki!", false); neckServo.write(60); playTone(380, 150); delay(900); neckServo.write(gateCloseAngle); }
-  else if (m == 2) { drawEmoFace(1, "HAPPY MOOD", ST77XX_MAGENTA, "Yay! Datuliya khush hai!", true); setMatrixHeart(); moveBothArms(180, 1, -1, 2); moveBothArms(180, -1, 1, 2); }
-  else { eyeLookOffset = -10; drawEmoFace(0, "CURIOUS...", ST77XX_CYAN, "Kya ho raha hai?", false); delay(400); eyeLookOffset = 10; drawEmoFace(0, "CURIOUS...", ST77XX_CYAN, "Kaun hai wahan?", false); delay(400); eyeLookOffset = 0; }
+  if (m == 1) { setFaceState(2, "EMO NAKHRE", ST77XX_ORANGE, "Hmph! Mujhse baat nahi ki!", false); neckServo.write(60); playTone(380, 150); vTaskDelay(pdMS_TO_TICKS(900)); neckServo.write(gateCloseAngle); }
+  else if (m == 2) { setFaceState(1, "HAPPY MOOD", ST77XX_MAGENTA, "Yay! Datuliya khush hai!", true); setMatrixHeart(); moveBothArms(180, 1, -1, 2); moveBothArms(180, -1, 1, 2); }
+  else { eyeLookOffset = -10; setFaceState(0, "CURIOUS...", ST77XX_CYAN, "Kya ho raha hai?", false); vTaskDelay(pdMS_TO_TICKS(400)); eyeLookOffset = 10; setFaceState(0, "CURIOUS...", ST77XX_CYAN, "Kaun hai wahan?", false); vTaskDelay(pdMS_TO_TICKS(400)); eyeLookOffset = 0; }
   lastAutoMove = millis(); nextAutoInt = random(9000, 16000);
 }
-// ==================== PART 1 END ====================
-// ==================== PART 2 START ====================
-// =========================================================
-// CHROME MANUAL SETTINGS & SD MUSIC TRIGGER
-// =========================================================
+// ==================== FREERTOS PART 1 END ====================
+// ==================== FREERTOS PART 2 START ====================
 void setupWebServer() {
   s3Server.on("/", HTTP_GET, []() {
     String ip = WiFi.localIP().toString();
@@ -288,7 +300,7 @@ void setupWebServer() {
     h += "input,select{width:100%;padding:9px;margin:4px 0 10px;border-radius:6px;border:1px solid #333;background:#12141a;color:#fff;box-sizing:border-box;}";
     h += ".btn{display:inline-block;padding:9px 12px;border-radius:6px;text-decoration:none;font-weight:bold;color:#fff;margin:3px;}";
     h += "button{width:100%;background:#00c853;color:#fff;padding:12px;border:none;border-radius:8px;font-size:16px;font-weight:bold;}</style></head><body>";
-    h += "<h2>Datuliya AI Control</h2><p>Temp: <b>" + String(roomTemp,1) + "C</b> | Hum: <b>" + String(roomHum,0) + "%</b> | Dist: <b>" + String(readUltrasonicCM()) + "cm</b></p>";
+    h += "<h2>Datuliya AI (FreeRTOS Dual-Core)</h2><p>Temp: <b>" + String(roomTemp,1) + "C</b> | Hum: <b>" + String(roomHum,0) + "%</b> | Dist: <b>" + String(readUltrasonicCM()) + "cm</b></p>";
 
     h += "<div class='box'><h3>1. Gate, Kids Learning & Vision</h3>";
     h += "<a class='btn' style='background:#00b0ff;' href='/gate/open'>OPEN GATE</a>";
@@ -333,10 +345,10 @@ void setupWebServer() {
   s3Server.on("/gate/open", HTTP_GET, []() { setGateState(true); s3Server.send(200, "text/html", "Gate Opened! <a href='/'>Back</a>"); });
   s3Server.on("/gate/close", HTTP_GET, []() { setGateState(false); s3Server.send(200, "text/html", "Gate Closed! <a href='/'>Back</a>"); });
   s3Server.on("/gate/toggle", HTTP_GET, []() { setGateState(!isGateOpen); s3Server.send(200, "text/plain", isGateOpen ? "OPEN" : "CLOSED"); });
-  s3Server.on("/learn_abc", HTTP_GET, []() { s3Server.sendHeader("Location", "/"); s3Server.send(303); playKidsABC(); });
-  s3Server.on("/learn_123", HTTP_GET, []() { s3Server.sendHeader("Location", "/"); s3Server.send(303); playKids123(); });
+  s3Server.on("/learn_abc", HTTP_GET, []() { triggerAbcReq = true; s3Server.sendHeader("Location", "/"); s3Server.send(303); });
+  s3Server.on("/learn_123", HTTP_GET, []() { trigger123Req = true; s3Server.sendHeader("Location", "/"); s3Server.send(303); });
   s3Server.on("/vision_scan", HTTP_GET, []() { Serial2.println("CAM:VISION_AI"); s3Server.sendHeader("Location", "/"); s3Server.send(303); });
-  s3Server.on("/sync_sd", HTTP_GET, []() { Serial2.println("CAM:GET_LIST"); delay(200); s3Server.sendHeader("Location", "/"); s3Server.send(303); });
+  s3Server.on("/sync_sd", HTTP_GET, []() { Serial2.println("CAM:GET_LIST"); vTaskDelay(pdMS_TO_TICKS(150)); s3Server.sendHeader("Location", "/"); s3Server.send(303); });
   s3Server.on("/reset_chat", HTTP_GET, []() { chatCount = 0; followUpUntil = 0; s3Server.sendHeader("Location", "/"); s3Server.send(303); });
   s3Server.on("/play_sd", HTTP_GET, []() { if (s3Server.hasArg("f")) Serial2.println("CAM:PLAY:" + s3Server.arg("f")); s3Server.sendHeader("Location", "/"); s3Server.send(303); });
 
@@ -360,17 +372,14 @@ void setupWebServer() {
     applyBluetoothState(); lastMsgDrawn = "";
     s3Server.send(200, "text/html", "<h2 style='color:green;'>Saved! <a href='/'>Back</a></h2>");
     playTone(1046, 150);
-    if (wChg) { delay(700); ESP.restart(); }
+    if (wChg) { vTaskDelay(pdMS_TO_TICKS(700)); ESP.restart(); }
   });
   s3Server.begin();
 }
 
-// =========================================================
-// GEMINI 2.5 FLASH (LIVE 2026 SEARCH + LONG TOPIC CHAT)
-// =========================================================
 String getLiveDateTimeIST() {
   struct tm ti;
-  if (!getLocalTime(&ti, 1000)) return "Saturday, 26 December 2026 (IST)";
+  if (!getLocalTime(&ti, 1000)) return "Sunday, 27 December 2026 (IST)";
   char buf[64]; strftime(buf, sizeof(buf), "%A, %d %B %Y, %I:%M %p IST", &ti);
   return String(buf);
 }
@@ -410,12 +419,12 @@ String extractFinalReply(String json) {
 
 void sendToGemini(String promptText, const char* mimeType, const char* b64Data) {
   if (geminiKey.length() < 8) {
-    String ipMsg = "Chrome: http://" + WiFi.localIP().toString() + " me API Key dalein!";
-    drawEmoFace(2, "SET API KEY!", ST77XX_RED, ipMsg.c_str(), false); playTone(300, 300); return;
+    setFaceState(2, "SET API KEY!", ST77XX_RED, "Chrome: http://" + WiFi.localIP().toString() + " me Key dalein!", false);
+    playTone(300, 300); return;
   }
   WiFiClientSecure client; client.setInsecure();
   HTTPClient https;
-  String baseUrl = "https://googleapis.com";
+  String baseUrl = String("https://googleapis.com") + "/v1beta/models/gemini-2.5-flash:generateContent";
   bool isAq = geminiKey.startsWith("AQ.");
   String url = isAq ? baseUrl : (baseUrl + "?key=" + geminiKey);
 
@@ -428,7 +437,7 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
     for (int i = 0; i < chatCount; i++) histCtx += chatHistory[i] + " | ";
 
     String sys = "Tum Datuliya AI Robot ho. Aaj ki live tareekh: " + getLiveDateTimeIST() + ". ";
-    sys += "Purana data mat batao—hamesha Google Search tool se aaj ka live rate, news ya fact batao. Profile: " + learnedProfile + ". ";
+    sys += "Hamesha Google Search tool se aaj ka live rate, news ya fact batao. Profile: " + learnedProfile + ". ";
     if (histCtx.length() > 0) sys += "Pichhli baatcheet: " + histCtx + " Is topic ko aage badhate hue jawab do. ";
     sys += "Hinglish me chhota jawab do (max 22 words).";
 
@@ -449,29 +458,30 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
 
       pushChatHistory("Datuliya: " + reply);
       Serial2.println(String(CMD_MEM_SAVE) + reply);
-      drawEmoFace(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply.c_str(), true);
+      setFaceState(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply, true);
       setMatrixSmile(matrix.Color(0, 255, 0));
-      playTone(780, 90); delay(30); playTone(1040, 120);
-      drawEmoFace(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply.c_str(), false);
+      playTone(780, 90); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1040, 120);
+      setFaceState(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply, false);
       followUpUntil = millis() + 8000;
     } else {
-      String err = "HTTP " + String(code) + " (Check Key)";
-      drawEmoFace(2, "API ERR:", ST77XX_RED, err.c_str(), false); playTone(280, 250); followUpUntil = 0;
+      setFaceState(2, "API ERR:", ST77XX_RED, "HTTP " + String(code) + " (Check Key)", false);
+      playTone(280, 250); followUpUntil = 0;
     }
   }
 }
 
 void listenAndAsk() {
   if (geminiKey.length() < 8) {
-    String ipMsg = "Chrome: http://" + WiFi.localIP().toString() + " me API Key dalein!";
-    drawEmoFace(2, "SET API KEY!", ST77XX_RED, ipMsg.c_str(), false); playTone(300, 300); return;
+    setFaceState(2, "SET API KEY!", ST77XX_RED, "Chrome: http://" + WiFi.localIP().toString() + " me Key dalein!", false);
+    playTone(300, 300); return;
   }
-  drawEmoFace(3, "SUN RAHA HU...", ST77XX_RED, "Boliye! Main sun raha hu...", true);
+  isBusyAudio = true;
+  setFaceState(3, "SUN RAHA HU...", ST77XX_RED, "Boliye! Main sun raha hu...", true);
   setMatrixSmile(matrix.Color(255, 60, 0)); playTone(880, 110);
 
   size_t dataBytes = NUM_SAMPLES * 2, wavSize = 44 + dataBytes;
   uint8_t* wav = (uint8_t*)ps_malloc(wavSize); if (!wav) wav = (uint8_t*)malloc(wavSize);
-  if (!wav) return;
+  if (!wav) { isBusyAudio = false; return; }
 
   uint32_t sr = SAMPLE_RATE, br = sr * 2, cs = 36 + dataBytes, sc1 = 16; uint16_t af = 1, nc = 1, ba = 2, bps = 16;
   memcpy(wav, "RIFF", 4); memcpy(wav+4, &cs, 4); memcpy(wav+8, "WAVEfmt ", 8);
@@ -486,7 +496,8 @@ void listenAndAsk() {
     while (micros() - t0 < stepUs);
   }
   playTone(620, 90);
-  drawEmoFace(0, "SOCH RAHA HU...", ST77XX_YELLOW, "Live data la raha hu...", false);
+  // Core 1 eyes keep blinking while Core 0 fetches answer!
+  setFaceState(0, "SOCH RAHA HU...", ST77XX_YELLOW, "Live data la raha hu...", false);
 
   size_t b64Max = ((wavSize + 2) / 3) * 4 + 8;
   char* b64 = (char*)ps_malloc(b64Max); if (!b64) b64 = (char*)malloc(b64Max);
@@ -494,13 +505,11 @@ void listenAndAsk() {
   b64[b64Len] = '\0'; free(wav);
 
   pushChatHistory("User ne sawal poochha");
-  sendToGemini("Audio suno aur live search व pichhli baatcheet ke aadhar par jawab do.", "audio/wav", b64);
+  sendToGemini("Audio suno aur live search aur pichhli baatcheet ke aadhar par jawab do.", "audio/wav", b64);
   free(b64);
+  isBusyAudio = false;
 }
 
-// =========================================================
-// CAM SD STREAMING (AUDIO & VISION AI)
-// =========================================================
 void handleCamSerial() {
   if (!Serial2.available()) return;
   String hdr = Serial2.readStringUntil('\n'); hdr.trim();
@@ -513,17 +522,18 @@ void handleCamSerial() {
       char* img = (char*)ps_malloc(len + 10); if (!img) img = (char*)malloc(len + 10);
       if (img) {
         int idx = 0; unsigned long t0 = millis();
-        while (idx < len && (millis() - t0 < 4000)) if (Serial2.available()) img[idx++] = (char)Serial2.read();
+        while (idx < len && (millis() - t0 < 4000)) { if (Serial2.available()) img[idx++] = (char)Serial2.read(); else vTaskDelay(1); }
         img[idx] = '\0';
-        drawEmoFace(0, "VISION AI...", ST77XX_YELLOW, "Tasveer samajh raha hu...", false);
+        setFaceState(0, "VISION AI...", ST77XX_YELLOW, "Tasveer samajh raha hu...", false);
         sendToGemini("Is tasveer me kya dikh raha hai? Hinglish me 15 words me batao.", "image/jpeg", img);
         free(img);
       }
     }
   } else if (hdr.startsWith("AUDIO_WAV_STREAM:")) {
+    isBusyAudio = true;
     long rem = hdr.substring(17).toInt() - 44;
     uint8_t skip[44]; Serial2.readBytes(skip, 44);
-    drawEmoFace(1, "SD MUSIC PLAY", ST77XX_CYAN, "SD Card se gaana baj raha hai!", true);
+    setFaceState(1, "SD MUSIC PLAY", ST77XX_CYAN, "SD Card se gaana baj raha hai!", true);
     Serial1.println(String(CMD_VU_LEVEL) + "4");
 
     uint8_t buf[512]; int16_t st[256]; size_t wr; unsigned long lastD = millis(); int eqTick = 0;
@@ -536,12 +546,107 @@ void handleCamSerial() {
           i2s_write(I2S_NUM_0, st, smp * 4, &wr, portMAX_DELAY);
           if (++eqTick % 6 == 0) setMatrixEqualizer(random(2, 6));
         }
-      }
+      } else vTaskDelay(1);
       s3Server.handleClient();
     }
     Serial1.println(String(CMD_VU_LEVEL) + "0");
     setMatrixHeart();
-    drawEmoFace(1, "DATULIYA 02", ST77XX_CYAN, "Gaana poora hua!", false);
+    setFaceState(1, "DATULIYA 02", ST77XX_CYAN, "Gaana poora hua!", false);
+    isBusyAudio = false;
+  }
+}
+
+// =========================================================
+// CORE 0 TASK: AI, NETWORK, WEB SERVER & CAM STREAMING
+// =========================================================
+void aiNetworkTask(void* pvParameters) {
+  for (;;) {
+    ArduinoOTA.handle();
+    s3Server.handleClient();
+    handleCamSerial();
+
+    if (triggerAbcReq) { triggerAbcReq = false; isBusyAudio = true; playKidsABC(); isBusyAudio = false; }
+    if (trigger123Req) { trigger123Req = false; isBusyAudio = true; playKids123(); isBusyAudio = false; }
+    if (triggerVoiceReq) { triggerVoiceReq = false; listenAndAsk(); lastAutoMove = millis(); }
+
+    vTaskDelay(pdMS_TO_TICKS(15));
+  }
+}
+
+// =========================================================
+// CORE 1 TASK: SMOOTH EMO EYES, SENSORS, TOUCH & SAFETY
+// =========================================================
+void faceSensorTask(void* pvParameters) {
+  for (;;) {
+    if (millis() - lastDhtRead > 10000) {
+      lastDhtRead = millis();
+      float t = dht.readTemperature(), h = dht.readHumidity();
+      if (!isnan(t)) roomTemp = t; if (!isnan(h)) roomHum = h;
+    }
+
+    long dist = readUltrasonicCM();
+    if (dist > 2 && dist < 18) {
+      Serial1.println(CMD_MOVE_STOP);
+      setFaceState(2, "RUKO! DIWAR HAI", ST77XX_RED, "Saamne kuch hai!", false);
+      renderCurrentFace();
+      if (!isBusyAudio) playTone(500, 90);
+      vTaskDelay(pdMS_TO_TICKS(350));
+    }
+
+    if (checkRobotTilted()) {
+      setFaceState(2, "GIR RAHA HU!", ST77XX_ORANGE, "Bachao! Seedha pakdo!", true);
+      renderCurrentFace();
+      if (!isBusyAudio) playTone(1100, 120);
+      vTaskDelay(pdMS_TO_TICKS(450));
+    }
+
+    // Continuous smooth blinking even while Core 0 is thinking!
+    if (millis() - lastEyeAnim > 3200) {
+      lastEyeAnim = millis();
+      isBlinking = true;
+      if (!isBusyAudio && millis() > followUpUntil) {
+        int emo = (animStyle == 2) ? 1 : (animStyle == 3 ? 4 : 0);
+        setFaceState(emo, "DATULIYA 02", ST77XX_CYAN, "IP:" + WiFi.localIP().toString() + " | " + String(roomTemp, 0) + "C", false);
+      }
+      renderCurrentFace();
+      vTaskDelay(pdMS_TO_TICKS(110));
+      isBlinking = false;
+      eyeLookOffset = (animStyle == 0) ? random(-8, 9) : 0;
+      renderCurrentFace();
+    } else {
+      renderCurrentFace();
+    }
+
+    int sMax = 0, sMin = 4095; unsigned long t0 = millis();
+    while (millis() - t0 < 40) { int v = analogRead(S3_MIC_PIN); if (v > sMax) sMax = v; if (v < sMin) sMin = v; }
+    int lvl = sMax - sMin;
+
+    int vu = map(constrain(lvl, 0, 2000), 0, 2000, 0, 4);
+    if (vu != lastVuSent) { Serial1.println(String(CMD_VU_LEVEL) + String(vu)); lastVuSent = vu; if (vu > 1 && !isBusyAudio) setMatrixEqualizer(vu + 2); }
+
+    int barW = map(constrain(lvl, 0, 2200), 0, 2200, 2, 148);
+    tft.fillRect(6, 121, 148, 5, ST77XX_BLACK); tft.fillRect(6, 121, barW, 5, ST77XX_YELLOW);
+
+    if (!isBusyAudio && !triggerVoiceReq) {
+      bool hT = (touchRead(S3_TOUCH_HEAD) > headTouchTh), bT = (touchRead(S3_TOUCH_BODY) > bodyTouchTh), vT = (touchRead(S3_TOUCH_VISION) > visionTouchTh);
+      int actTh = (millis() < followUpUntil) ? (micBaseline + (micSensitivity / 2)) : (micBaseline + micSensitivity);
+
+      if (vT) {
+        setFaceState(3, "VISION TOUCH!", ST77XX_MAGENTA, "Camera se dekh raha hu...", false);
+        Serial2.println("CAM:VISION_AI"); vTaskDelay(pdMS_TO_TICKS(900));
+      } else if (bT) {
+        setFaceState(1, "GUDGUDI!", ST77XX_MAGENTA, "Haha! Gudgudi hui!", true);
+        setMatrixHeart(); playTone(950, 80); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1200, 100);
+        moveBothArms(150, 1, 1, 2); moveBothArms(150, -1, -1, 2);
+        lastAutoMove = millis();
+      } else if (lvl > actTh || hT) {
+        triggerVoiceReq = true;
+      } else if (animStyle == 0 && millis() > followUpUntil && (millis() - lastAutoMove > nextAutoInt)) {
+        doAutonomousNakhre();
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(35));
   }
 }
 
@@ -549,6 +654,7 @@ void setup() {
   Serial.begin(115200);
   Serial1.begin(9600, SERIAL_8N1, S3_NODE_RX, S3_NODE_TX);
   Serial2.begin(115200, SERIAL_8N1, S3_CAM_RX, S3_CAM_TX);
+  tftMutex = xSemaphoreCreateMutex();
 
   prefs.begin("datuliya", false);
   wifiSsid = prefs.getString("ssid", wifiSsid); wifiPass = prefs.getString("pass", wifiPass);
@@ -567,8 +673,8 @@ void setup() {
   neckServo.attach(S3_NECK_SERVO); neckServo.write(gateCloseAngle);
   setupSteppers(); setupI2SSpeaker(); setupSensors(); applyBluetoothState();
 
-  drawEmoFace(1, "NAMASTE!", ST77XX_GREEN, "Namaste Datuliya baby!", true);
-  setMatrixHeart(); playTone(523, 120); delay(30); playTone(1046, 200);
+  setFaceState(1, "NAMASTE!", ST77XX_GREEN, "Namaste Datuliya baby!", true);
+  renderCurrentFace(); setMatrixHeart(); playTone(523, 120); delay(30); playTone(1046, 200);
 
   WiFi.mode(WIFI_STA); WiFi.setSleep(false); WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
   while (WiFi.status() != WL_CONNECTED) delay(400);
@@ -586,80 +692,16 @@ void setup() {
   headTouchTh = (sH/20) + 15000; bodyTouchTh = (sB/20) + 15000; visionTouchTh = (sV/20) + 15000;
 
   Serial2.println("CAM:GET_LIST");
-  String rMsg = (geminiKey.length() < 8) ? ("Set Key: http://" + WiFi.localIP().toString()) : ("IP: " + WiFi.localIP().toString() + " | Ready!");
+  String rMsg = (geminiKey.length() < 8) ? ("Set Key: http://" + WiFi.localIP().toString()) : ("IP: " + WiFi.localIP().toString() + " | Dual-Core Ready!");
   setMatrixSmile(matrix.Color(0, 200, 255));
-  drawEmoFace(1, "READY!", ST77XX_CYAN, rMsg.c_str(), false);
+  setFaceState(1, "READY!", ST77XX_CYAN, rMsg, false);
+
+  // Launch Dual-Core FreeRTOS Tasks
+  xTaskCreatePinnedToCore(aiNetworkTask, "AI_Net_Core0", 12288, NULL, 1, NULL, 0);
+  xTaskCreatePinnedToCore(faceSensorTask, "Face_Sens_Core1", 8192, NULL, 2, NULL, 1);
 }
 
 void loop() {
-  ArduinoOTA.handle();
-  s3Server.handleClient();
-  handleCamSerial();
-
-  if (millis() - lastDhtRead > 10000) {
-    lastDhtRead = millis();
-    float t = dht.readTemperature(), h = dht.readHumidity();
-    if (!isnan(t)) roomTemp = t; if (!isnan(h)) roomHum = h;
-  }
-
-  long dist = readUltrasonicCM();
-  if (dist > 2 && dist < 18) { Serial1.println(CMD_MOVE_STOP); drawEmoFace(2, "RUKO! DIWAR HAI", ST77XX_RED, "Saamne kuch hai!", false); playTone(500, 100); delay(400); }
-  if (checkRobotTilted()) { drawEmoFace(2, "GIR RAHA HU!", ST77XX_ORANGE, "Bachao! Mujhe seedha pakdo!", true); playTone(1100, 150); delay(500); }
-
-  if (millis() > followUpUntil && millis() - lastEyeAnim > 3500) {
-    lastEyeAnim = millis(); isBlinking = true;
-    int emo = (animStyle == 2) ? 1 : (animStyle == 3 ? 4 : 0);
-    String st = "IP:" + WiFi.localIP().toString() + " | " + String(roomTemp, 0) + "C";
-    drawEmoFace(emo, "DATULIYA 02", ST77XX_CYAN, st.c_str(), false); delay(120);
-    isBlinking = false; eyeLookOffset = (animStyle == 0) ? random(-8, 9) : 0;
-    drawEmoFace(emo, "DATULIYA 02", ST77XX_CYAN, st.c_str(), false);
-  }
-
-  int sMax = 0, sMin = 4095; unsigned long t0 = millis();
-  
-  while (millis() - t0 < 50) {
-    int v = analogRead(S3_MIC_PIN);
-    if (v > sMax) sMax = v;
-    if (v < sMin) sMin = v;
-  }
-  int lvl = sMax - sMin;
-
-  int vu = map(constrain(lvl, 0, 2000), 0, 2000, 0, 4);
-  if (vu != lastVuSent) {
-    Serial1.println(String(CMD_VU_LEVEL) + String(vu));
-    lastVuSent = vu;
-    if (vu > 1) setMatrixEqualizer(vu + 2);
-  }
-
-  int barW = map(constrain(lvl, 0, 2200), 0, 2200, 2, 148);
-  tft.fillRect(6, 121, 148, 5, ST77XX_BLACK);
-  tft.fillRect(6, 121, barW, 5, ST77XX_YELLOW);
-
-  bool hT = (touchRead(S3_TOUCH_HEAD) > headTouchTh);
-  bool bT = (touchRead(S3_TOUCH_BODY) > bodyTouchTh);
-  bool vT = (touchRead(S3_TOUCH_VISION) > visionTouchTh);
-  int actTh = (millis() < followUpUntil) ? (micBaseline + (micSensitivity / 2)) : (micBaseline + micSensitivity);
-
-  if (vT) {
-    drawEmoFace(3, "VISION TOUCH!", ST77XX_MAGENTA, "Camera se dekh raha hu...", false);
-    Serial2.println("CAM:VISION_AI");
-    delay(1000);
-  } else if (bT) {
-    drawEmoFace(1, "GUDGUDI!", ST77XX_MAGENTA, "Haha! Gudgudi hui!", true);
-    setMatrixHeart();
-    playTone(950, 80); delay(30); playTone(1200, 100);
-    moveBothArms(150, 1, 1, 2);
-    moveBothArms(150, -1, -1, 2);
-    delay(800);
-    lastAutoMove = millis();
-  } else if (lvl > actTh || hT) {
-    listenAndAsk();
-    lastAutoMove = millis();
-    delay(600);
-  } else if (animStyle == 0 && millis() > followUpUntil && (millis() - lastAutoMove > nextAutoInt)) {
-    doAutonomousNakhre();
-  }
-
-  delay(40);
+  vTaskDelay(pdMS_TO_TICKS(1000)); // Handled completely by FreeRTOS Core 0 & Core 1 tasks
 }
-
+// ==================== FREERTOS PART 2 END ====================

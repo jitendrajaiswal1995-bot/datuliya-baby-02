@@ -649,4 +649,79 @@ void faceSensorTask(void* pvParameters) {
         setMatrixHeart(); playTone(950, 80); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1200, 100);
         moveBothArms(150, 1, 1, 2); moveBothArms(150, -1, -1, 2);
         lastAutoMove = millis();
-      } else if (lvl > 
+            } else if (lvl > actTh || hT) {
+        triggerVoiceReq = true;
+      } else if (animStyle == 0 && millis() > followUpUntil && (millis() - lastAutoMove > nextAutoInt)) {
+        doAutonomousNakhre();
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(45));
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial1.begin(9600, SERIAL_8N1, S3_NODE_RX, S3_NODE_TX);
+  Serial2.begin(115200, SERIAL_8N1, S3_CAM_RX, S3_CAM_TX);
+  tftMutex = xSemaphoreCreateMutex();
+
+  prefs.begin("datuliya", false);
+  wifiSsid = prefs.getString("ssid", wifiSsid); wifiPass = prefs.getString("pass", wifiPass);
+  geminiKey = prefs.getString("apikey", ""); micSensitivity = prefs.getInt("mic", 850);
+  eyeTheme = prefs.getInt("color", 0); animStyle = prefs.getInt("anim", 0);
+  gfxBrightness = prefs.getInt("bright", 120);
+  btEnabled = prefs.getBool("bt", false);
+  btName = prefs.getString("btname", "Datuliya-AI-02");
+  gateOpenAngle = prefs.getInt("gopen", 150); gateCloseAngle = prefs.getInt("gclose", 90);
+  gateOpenUrl = prefs.getString("gopenurl", ""); gateCloseUrl = prefs.getString("gcloseurl", "");
+
+  analogReadResolution(12);
+  spiTFT.begin(S3_TFT_SCLK, -1, S3_TFT_MOSI, S3_TFT_CS);
+  tft.initR(INITR_BLACKTAB); tft.setRotation(1); tft.fillScreen(ST77XX_BLACK);
+
+  matrix.begin(); matrix.setBrightness(gfxBrightness);
+  neckServo.attach(S3_NECK_SERVO); neckServo.write(gateCloseAngle);
+  setupSteppers(); setupI2SSpeaker(); setupSensors();
+  mpuConnected = detectMPU6050();
+  applyBluetoothState();
+
+  setFaceState(1, "NAMASTE!", ST77XX_GREEN, "Namaste Datuliya baby!", true);
+  renderCurrentFace(); setMatrixHeart(); playTone(523, 120); delay(30); playTone(1046, 200);
+
+  setFaceState(0, "WIFI...", ST77XX_YELLOW, "Hotspot se jud raha hu...", false);
+  renderCurrentFace();
+  WiFi.mode(WIFI_STA); WiFi.setSleep(false); WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  int tries = 0;
+  while (WiFi.status() != WL_CONNECTED && tries < 25) { delay(400); tries++; }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    configTime(19800, 0, "pool.ntp.org", "google.com");
+    MDNS.begin("datuliya02");
+    setupWebServer();
+    ArduinoOTA.setHostname("datuliya02-s3");
+    ArduinoOTA.begin();
+  }
+
+  int sMax = 0, sMin = 4095; unsigned long t0 = millis();
+  while (millis() - t0 < 400) { int v = analogRead(S3_MIC_PIN); if (v > sMax) sMax = v; if (v < sMin) sMin = v; }
+  micBaseline = sMax - sMin;
+
+  long sH = 0, sB = 0, sV = 0;
+  for (int i = 0; i < 20; i++) { sH += touchRead(S3_TOUCH_HEAD); sB += touchRead(S3_TOUCH_BODY); sV += touchRead(S3_TOUCH_VISION); delay(10); }
+  headTouchTh = (sH/20) + 15000; bodyTouchTh = (sB/20) + 15000; visionTouchTh = (sV/20) + 15000;
+
+  Serial2.println("CAM:GET_LIST");
+  String rMsg = (WiFi.status() != WL_CONNECTED) ? "WiFi Not Found!" : ((geminiKey.length() < 8) ? ("Set Key: http://" + WiFi.localIP().toString()) : ("IP: " + WiFi.localIP().toString() + " | Ready!"));
+  setMatrixSmile(matrix.Color(0, 200, 255));
+  setFaceState(1, "READY!", ST77XX_CYAN, rMsg, false);
+  renderCurrentFace();
+
+  xTaskCreatePinnedToCore(aiNetworkTask, "AI_Net_Core0", 16384, NULL, 1, NULL, 0);
+  xTaskCreatePinnedToCore(faceSensorTask, "Face_Sens_Core1", 8192, NULL, 1, NULL, 1);
+}
+
+void loop() {
+  vTaskDelay(pdMS_TO_TICKS(1000));
+}
+

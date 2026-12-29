@@ -315,8 +315,10 @@ void doAutonomousNakhre() {
   lastAutoMove = millis(); nextAutoInt = random(9000, 16000);
 }
 // ==================== FREERTOS PART 1 END ====================
+
 // ==================== FREERTOS PART 2 START ====================
 bool mpuConnected = false;
+String customApiUrl = "";
 
 bool detectMPU6050() {
   Wire.beginTransmission(0x68);
@@ -353,8 +355,9 @@ void setupWebServer() {
     } else h += "<small>No files synced yet. Click Refresh.</small>";
     h += "</div>";
 
-    h += "<form method='POST' action='/save'><div class='box'><h3>3. Manual API Key & Wi-Fi</h3>";
+    h += "<form method='POST' action='/save'><div class='box'><h3>3. Manual API Key, Custom URL & Wi-Fi</h3>";
     h += "<input type='text' name='apikey' value='" + geminiKey + "' placeholder='Gemini API Key (AQ... / AIza...)'>";
+    h += "<input type='text' name='apiurl' value='" + customApiUrl + "' placeholder='Custom API URL (Optional - Auto AQ/AIza)'>";
     h += "<input type='text' name='ssid' value='" + wifiSsid + "'><input type='text' name='pass' value='" + wifiPass + "'></div>";
 
     h += "<div class='box'><h3>4. Gate Angles, Custom URLs & BT</h3>";
@@ -386,6 +389,7 @@ void setupWebServer() {
   s3Server.on("/save", HTTP_POST, []() {
     bool wChg = false;
     if (s3Server.hasArg("apikey")) { geminiKey = s3Server.arg("apikey"); geminiKey.trim(); prefs.putString("apikey", geminiKey); }
+    if (s3Server.hasArg("apiurl")) { customApiUrl = s3Server.arg("apiurl"); customApiUrl.trim(); prefs.putString("apiurl", customApiUrl); }
     if (s3Server.hasArg("gopenurl")) { gateOpenUrl = s3Server.arg("gopenurl"); gateOpenUrl.trim(); prefs.putString("gopenurl", gateOpenUrl); }
     if (s3Server.hasArg("gcloseurl")) { gateCloseUrl = s3Server.arg("gcloseurl"); gateCloseUrl.trim(); prefs.putString("gcloseurl", gateCloseUrl); }
     if (s3Server.hasArg("ssid") && s3Server.hasArg("pass")) {
@@ -410,7 +414,7 @@ void setupWebServer() {
 
 String getLiveDateTimeIST() {
   struct tm ti;
-  if (!getLocalTime(&ti, 1000)) return "Sunday, 27 December 2026 (IST)";
+  if (!getLocalTime(&ti, 1000)) return "Tuesday, 29 December 2026 (IST)";
   char buf[64]; strftime(buf, sizeof(buf), "%A, %d %B %Y, %I:%M %p IST", &ti);
   return String(buf);
 }
@@ -455,13 +459,20 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
   }
   WiFiClientSecure client; client.setInsecure();
   HTTPClient https;
-  String baseUrl = String("https://googleapis.com") + "/v1beta/models/gemini-2.5-flash:generateContent";
+
   bool isAq = geminiKey.startsWith("AQ.");
-  String url = isAq ? baseUrl : (baseUrl + "?key=" + geminiKey);
+  String url = "";
+  if (customApiUrl.length() > 10) {
+    url = customApiUrl;
+    if (url.indexOf("key=") < 0) url += (url.indexOf('?') >= 0 ? "&key=" : "?key=") + geminiKey;
+  } else {
+    url = isAq
+      ? (String("https://googleapis.com") + "/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=" + geminiKey)
+      : (String("https://googleapis.com") + "/v1beta/models/gemini-2.5-flash:generateContent?key=" + geminiKey);
+  }
 
   if (https.begin(client, url)) {
     https.addHeader("Content-Type", "application/json");
-    if (isAq) https.addHeader("Authorization", "Bearer " + geminiKey);
     https.setTimeout(25000);
 
     String histCtx = "";
@@ -495,7 +506,10 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
       setFaceState(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply, false);
       followUpUntil = millis() + 8000;
     } else {
-      setFaceState(2, "API ERR:", ST77XX_RED, "HTTP " + String(code) + " (Check Key)", false);
+      String errDetail = extractFinalReply(res);
+      if (errDetail.length() < 2) errDetail = "HTTP " + String(code);
+      else errDetail = "E" + String(code) + ": " + errDetail;
+      setFaceState(2, "API ERR:", ST77XX_RED, errDetail, false);
       playTone(280, 250); followUpUntil = 0;
     }
   }
@@ -621,7 +635,6 @@ void faceSensorTask(void* pvParameters) {
       vTaskDelay(pdMS_TO_TICKS(350));
     }
 
-    // Only query MPU6050 if physically connected (Prevents I2C lockup reboot!)
     if (mpuConnected && checkRobotTilted()) {
       setFaceState(2, "GIR RAHA HU!", ST77XX_ORANGE, "Bachao! Seedha pakdo!", true);
       renderCurrentFace();
@@ -673,7 +686,7 @@ void faceSensorTask(void* pvParameters) {
         setMatrixHeart(); playTone(950, 80); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1200, 100);
         moveBothArms(150, 1, 1, 2); moveBothArms(150, -1, -1, 2);
         lastAutoMove = millis();
-            } else if (lvl > actTh || hT) {
+      } else if (lvl > actTh || hT) {
         triggerVoiceReq = true;
       } else if (animStyle == 0 && millis() > followUpUntil && (millis() - lastAutoMove > nextAutoInt)) {
         doAutonomousNakhre();
@@ -692,7 +705,8 @@ void setup() {
 
   prefs.begin("datuliya", false);
   wifiSsid = prefs.getString("ssid", wifiSsid); wifiPass = prefs.getString("pass", wifiPass);
-  geminiKey = prefs.getString("apikey", ""); micSensitivity = prefs.getInt("mic", 850);
+  geminiKey = prefs.getString("apikey", ""); customApiUrl = prefs.getString("apiurl", "");
+  micSensitivity = prefs.getInt("mic", 850);
   eyeTheme = prefs.getInt("color", 0); animStyle = prefs.getInt("anim", 0);
   gfxBrightness = prefs.getInt("bright", 120);
   btEnabled = prefs.getBool("bt", false);
@@ -748,4 +762,9 @@ void setup() {
 void loop() {
   vTaskDelay(pdMS_TO_TICKS(1000));
 }
+// ==================== FREERTOS PART 2 END ====================
+
+
+
+
 

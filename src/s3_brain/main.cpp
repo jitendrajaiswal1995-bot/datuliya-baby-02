@@ -176,39 +176,63 @@ void setGateState(bool openIt) {
   if (u.length() > 8) { WiFiClient c; HTTPClient h; h.setTimeout(2500); if (h.begin(c, u)) { h.GET(); h.end(); } }
 }
 
+int xyToZigZag(int x, int y) {
+  if (x < 0 || x > 7 || y < 0 || y > 7) return -1;
+  return (y % 2 == 0) ? ((y * 8) + x) : ((y * 8) + (7 - x));
+}
+
+void setZigZagPixel(int x, int y, uint32_t col) {
+  int idx = xyToZigZag(x, y);
+  if (idx >= 0 && idx < S3_MATRIX_COUNT) matrix.setPixelColor(idx, col);
+}
+
 void drawMatrixGlyph(int idx, uint32_t col) {
   matrix.clear();
   if (idx >= 0 && idx < 36) {
-    for (int c = 0; c < 5; c++)
-      for (int r = 0; r < 7; r++)
-        if (font5x7[idx][c] & (1 << r)) { int px = r * 7 + (c + 1); if (px < S3_MATRIX_COUNT) matrix.setPixelColor(px, col); }
+    for (int c = 0; c < 5; c++) {
+      for (int r = 0; r < 7; r++) {
+        if (font5x7[idx][c] & (1 << r)) setZigZagPixel(c + 1, r, col);
+      }
+    }
   }
   matrix.show();
 }
 
 void setMatrixHeart() {
   matrix.clear();
-  int h[] = {9,10,12,13,15,16,17,18,19,22,23,24,25,26,30,31,32,38};
-  for (int i : h) if (i < S3_MATRIX_COUNT) matrix.setPixelColor(i, matrix.Color(255, 0, 80));
+  const uint8_t heartMap[8] = {
+    0b00000000, 0b01100110, 0b11111111, 0b11111111,
+    0b01111110, 0b00111100, 0b00011000, 0b00000000
+  };
+  uint32_t pink = matrix.Color(255, 0, 80);
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++)
+      if (heartMap[y] & (1 << (7 - x))) setZigZagPixel(x, y, pink);
   matrix.show();
 }
 
 void setMatrixSmile(uint32_t col) {
   matrix.clear();
-  int s[] = {9,11,16,18,29,33,37,38,39};
-  for (int i : s) if (i < S3_MATRIX_COUNT) matrix.setPixelColor(i, col);
+  const uint8_t smileMap[8] = {
+    0b00000000, 0b00100100, 0b00100100, 0b00000000,
+    0b01000010, 0b00111100, 0b00000000, 0b00000000
+  };
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++)
+      if (smileMap[y] & (1 << (7 - x))) setZigZagPixel(x, y, col);
   matrix.show();
 }
 
 void setMatrixEqualizer(int vu) {
   matrix.clear();
-  for (int col = 0; col < 7; col++) {
-    int h = constrain(vu + random(1, 4), 1, 7);
-    uint32_t c = (col % 2 == 0) ? matrix.Color(0, 220, 255) : matrix.Color(255, 20, 140);
-    for (int row = 0; row < h; row++) { int idx = (6 - row) * 7 + col; if (idx < S3_MATRIX_COUNT) matrix.setPixelColor(idx, c); }
+  for (int x = 0; x < 8; x++) {
+    int h = constrain(vu + random(1, 5), 1, 8);
+    uint32_t c = (x % 2 == 0) ? matrix.Color(0, 220, 255) : matrix.Color(255, 20, 140);
+    for (int row = 0; row < h; row++) setZigZagPixel(x, 7 - row, c);
   }
   matrix.show();
 }
+
 
 uint16_t getEyeColor() {
   return (eyeTheme == 1) ? 0xF81F : (eyeTheme == 2 ? 0x07E0 : (eyeTheme == 3 ? 0xFFE0 : 0x07FF));

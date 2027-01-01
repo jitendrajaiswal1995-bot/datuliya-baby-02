@@ -1,4 +1,4 @@
-// ==================== FREERTOS PART 1 START ====================
+// ================= FREERTOS PART 1 START =================
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -12,27 +12,27 @@
 #include <Adafruit_ST7735.h>
 #include <Adafruit_NeoPixel.h>
 #include <ESP32Servo.h>
-#include <DHT.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 #include <driver/i2s.h>
 #include <mbedtls/base64.h>
 #include <ArduinoOTA.h>
 #include <BLEDevice.h>
 #include <time.h>
 #include <math.h>
+#include <ESP8266SAM.h>
+#include <AudioOutputI2S.h>
 #include "SerialProtocol.h"
 
-// Locked Additional Pins
-#define S3_US_TRIG      39
-#define S3_US_ECHO      38
-#define S3_US_AUX       48
-#define S3_GYRO_SDA     21
-#define S3_GYRO_SCL     47
-#define S3_DHT_PIN      45
+// Locked Additional Pins (Ultrasonic removed from S3 -> shifted to NodeMCU)
+#define S3_GYRO_SDA 21
+#define S3_GYRO_SCL 47
+#define S3_DS18B20_PIN 13
 #define S3_TOUCH_VISION 13
 
 // Manual Settings (Saved in Flash via Chrome)
-String wifiSsid = "realme narzo 60 X", wifiPass = "987654321", geminiKey = "";
-int micSensitivity = 850, eyeTheme = 0, animStyle = 0, gfxBrightness = 255;
+String wifiSsid = "realme narzo 60 X", wifiPass = "087654821", geminiKey = "";
+int micSensitivity = 850, eyeTheme = 0, animStyle = 0, gfxBrightness = 220;
 bool btEnabled = true; String btName = "Datuliya-AI-02";
 int gateCloseAngle = 90, gateOpenAngle = 150; bool isGateOpen = false;
 String gateOpenUrl = "", gateCloseUrl = "", sdAudioFiles = "";
@@ -43,9 +43,16 @@ SPIClass spiTFT(FSPI);
 Adafruit_ST7735 tft = Adafruit_ST7735(&spiTFT, S3_TFT_CS, S3_TFT_DC, S3_TFT_RST);
 Adafruit_NeoPixel matrix(S3_MATRIX_COUNT, S3_MATRIX_PIN, NEO_GRB + NEO_KHZ800);
 Servo neckServo;
-DHT dht(S3_DHT_PIN, DHT11);
 
-// FreeRTOS Mutex & Shared Face State (Zero Screen Corruption)
+// DS18B20 Temperature Sensor Setup on GPIO 13
+OneWire oneWire(S3_DS18B20_PIN);
+DallasTemperature ds18b20(&oneWire);
+
+// Donald Duck Cartoon Voice Setup
+AudioOutputI2S *samOut = NULL;
+ESP8266SAM *sam = NULL;
+
+// FreeRTOS Mutex & Shared Face State
 SemaphoreHandle_t tftMutex;
 volatile int uiEmotion = 1;
 volatile bool uiMouthOpen = false;
@@ -53,15 +60,15 @@ String uiTag = "READY!";
 uint16_t uiTagCol = ST77XX_CYAN;
 String uiMsg = "Booting...";
 volatile bool triggerVoiceReq = false;
-volatile bool triggerAbcReq   = false;
-volatile bool trigger123Req   = false;
-volatile bool isBusyAudio     = false;
+volatile bool triggerAbcReq = false;
+volatile bool trigger123Req = false;
+volatile bool isBusyAudio = false;
 
 #define SAMPLE_RATE 8000
 #define NUM_SAMPLES 16000
-int micBaseline = 400, headTouchTh = 60000, bodyTouchTh = 60000, visionTouchTh = 60000, lastVuSent = -1;
+int micBaseline = 400, headTouchTh = 60000, bodyTouchTh = 60000, visionTouchTh = 60000;
 float roomTemp = 26.0, roomHum = 55.0;
-unsigned long lastDhtRead = 0, followUpUntil = 0, lastAutoMove = 0, nextAutoInt = 10000, lastEyeAnim = 0;
+unsigned long lastDhtRead = 0, followUpUntil = 0, lastAutoMove = 0, nextAutoInt = 6000;
 int eyeLookOffset = 0; bool isBlinking = false; String lastMsgDrawn = "";
 
 #define MAX_HISTORY 6
@@ -71,7 +78,7 @@ String learnedProfile = "Baby ki umar 1.4 saal hai. Naam Datuliya hai.";
 const int stepSeq[8][4] = {{1,0,0,0},{1,1,0,0},{0,1,0,0},{0,1,1,0},{0,0,1,0},{0,0,1,1},{0,0,0,1},{1,0,0,1}};
 
 const uint8_t font5x7[36][5] = {
-  {0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},{0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x22,0x1C},
+  {0x7F,0x11,0x11,0x11,0x7F},{0x7F,0x49,0x49,0x49,0x36},{0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x41,0x3E},
   {0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},{0x3E,0x41,0x49,0x49,0x7A},{0x7F,0x08,0x08,0x08,0x7F},
   {0x00,0x41,0x7F,0x41,0x00},{0x20,0x40,0x41,0x3F,0x01},{0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
   {0x7F,0x02,0x0C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},
@@ -83,34 +90,35 @@ const uint8_t font5x7[36][5] = {
 };
 
 const char* abcWords[26] = {
-  "A - Apple (Seb)","B - Ball (Gend)","C - Cat (Billi)","D - Dog (Kutta)","E - Elephant","F - Fish",
-  "G - Grapes","H - Horse","I - IceCream","J - Jug","K - Kite","L - Lion (Sher)","M - Monkey",
-  "N - Nest","O - Orange","P - Parrot","Q - Queen","R - Rabbit","S - Sun","T - Tiger",
+  "A - Apple (Seb)","B - Ball (Gend)","C - Cat (Billi)","D - Dog (Kutta)","E - Elephant (Haathi)","F - Fish (Machhli)",
+  "G - Grapes","H - Horse","I - IceCream","J - Jug","K - Kite","L - Lion (Sher)","M - Monkey (Bandar)",
+  "N - Nest","O - Orange","P - Parrot","Q - Queen","R - Rabbit","S - Sun (Suraj)","T - Tiger (Baagh)",
   "U - Umbrella","V - Van","W - Watch","X - X-mas","Y - Yak","Z - Zebra"
 };
 const char* numWords[10] = {"1 - Ek","2 - Do","3 - Teen","4 - Chaar","5 - Paanch","6 - Chhah","7 - Saat","8 - Aath","9 - Nau","10 - Das"};
 
-// Thread-Safe UI State Setter
 void setFaceState(int emo, const char* tag, uint16_t col, String msg, bool mouth) {
   if (xSemaphoreTake(tftMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-    uiEmotion = emo; uiTag = String(tag); uiTagCol = col; uiMsg = msg; uiMouthOpen = mouth;
+    uiEmotion = emo; uiTag = tag; uiTagCol = col; uiMsg = msg; uiMouthOpen = mouth;
     xSemaphoreGive(tftMutex);
   }
 }
 
 void setupSensors() {
-  pinMode(S3_US_TRIG, OUTPUT); pinMode(S3_US_ECHO, INPUT); pinMode(S3_US_AUX, INPUT);
-  dht.begin();
+  ds18b20.begin();
+  ds18b20.requestTemperatures();
+  float t = ds18b20.getTempCByIndex(0);
+  if (t > -50.0 && t < 120.0) roomTemp = t;
+
   Wire.begin(S3_GYRO_SDA, S3_GYRO_SCL);
   Wire.beginTransmission(0x68); Wire.write(0x6B); Wire.write(0); Wire.endTransmission(true);
 }
 
-long readUltrasonicCM() {
-  digitalWrite(S3_US_TRIG, LOW); delayMicroseconds(2);
-  digitalWrite(S3_US_TRIG, HIGH); delayMicroseconds(10);
-  digitalWrite(S3_US_TRIG, LOW);
-  long d = pulseIn(S3_US_ECHO, HIGH, 15000);
-  return (d == 0) ? 999 : (d * 0.034 / 2);
+float readRoomTemperature() {
+  ds18b20.requestTemperatures();
+  float t = ds18b20.getTempCByIndex(0);
+  if (t > -50.0 && t < 120.0) roomTemp = t;
+  return roomTemp;
 }
 
 bool checkRobotTilted() {
@@ -121,7 +129,7 @@ bool checkRobotTilted() {
   int16_t ax = Wire.read() << 8 | Wire.read();
   int16_t ay = Wire.read() << 8 | Wire.read();
   Wire.read(); Wire.read();
-  return (abs(ax) > 13500 || abs(ay) > 13500);
+  return (abs(ax) > 7000 || abs(ay) > 7000);
 }
 
 void setupSteppers() {
@@ -129,7 +137,7 @@ void setupSteppers() {
   for (int i = 0; i < 8; i++) { pinMode(p[i], OUTPUT); digitalWrite(p[i], LOW); }
 }
 
-void moveBothArms(int steps, int d1, int d2, int ms = 2) {
+void moveBothArms(int steps, int d1, int d2, int ms = 4) {
   int p1[4] = {S3_STEP1_P1,S3_STEP1_P2,S3_STEP1_P3,S3_STEP1_P4};
   int p2[4] = {S3_STEP2_P1,S3_STEP2_P2,S3_STEP2_P3,S3_STEP2_P4};
   static int i1 = 0, i2 = 0;
@@ -139,6 +147,30 @@ void moveBothArms(int steps, int d1, int d2, int ms = 2) {
     vTaskDelay(pdMS_TO_TICKS(ms));
   }
   for (int i = 0; i < 4; i++) { digitalWrite(p1[i], LOW); digitalWrite(p2[i], LOW); }
+}
+
+void setupI2SSpeaker(); // Forward declaration
+
+void speakDonaldDuck(String hindiText) {
+  Serial1.println(String(CMD_VU_LEVEL) + "4");
+  i2s_driver_uninstall(I2S_NUM_0);
+
+  if (!samOut) {
+    samOut = new AudioOutputI2S(0, 0);
+    samOut->SetPinout(S3_I2S_BCLK, S3_I2S_LRC, S3_I2S_DIN);
+    samOut->SetGain(2.8);
+  }
+  if (!sam) {
+    sam = new ESP8266SAM;
+    sam->SetPitch(32);
+    sam->SetSpeed(68);
+    sam->SetThroat(110);
+    sam->SetMouth(160);
+  }
+  sam->Say(samOut, hindiText.c_str());
+  delay(80);
+  Serial1.println(String(CMD_VU_LEVEL) + "0");
+  setupI2SSpeaker();
 }
 
 void setupI2SSpeaker() {

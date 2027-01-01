@@ -453,12 +453,20 @@ String extractFinalReply(String json) {
 }
 
 void sendToGemini(String promptText, const char* mimeType, const char* b64Data) {
+ 
+void sendToGemini(String promptText, const char* mimeType, const char* b64Data) {
   if (geminiKey.length() < 8) {
     setFaceState(2, "SET API KEY!", ST77XX_RED, "Chrome: http://" + WiFi.localIP().toString() + " me Key dalein!", false);
     playTone(300, 300); return;
   }
-  WiFiClientSecure client; client.setInsecure();
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setBufferSizes(4096, 1024); // Save ~28KB Internal SRAM
+
   HTTPClient https;
+  https.setTimeout(25000);
+  https.setConnectTimeout(15000);
 
   bool isAq = geminiKey.startsWith("AQ.");
   String url = "";
@@ -466,52 +474,79 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
     url = customApiUrl;
     if (url.indexOf("key=") < 0) url += (url.indexOf('?') >= 0 ? "&key=" : "?key=") + geminiKey;
   } else {
-    url = isAq
-      ? (String("https://googleapis.com") + "/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=" + geminiKey)
-      : (String("https://googleapis.com") + "/v1beta/models/gemini-2.5-flash:generateContent?key=" + geminiKey);
+    url = "https://googleapis.com" + geminiKey;
   }
 
-  if (https.begin(client, url)) {
-    https.addHeader("Content-Type", "application/json");
-    https.setTimeout(25000);
+  if (!https.begin(client, url)) {
+    setFaceState(2, "NET ERR!", ST77XX_RED, "Server connect nahi hua!", false);
+    playTone(200, 250); followUpUntil = 0; return;
+  }
 
-    String histCtx = "";
-    for (int i = 0; i < chatCount; i++) histCtx += chatHistory[i] + " | ";
+  https.addHeader("Content-Type", "application/json");
+  if (isAq) https.addHeader("x-goog-api-key", geminiKey);
 
-    String sys = "Tum Datuliya AI Robot ho. Aaj ki live tareekh: " + getLiveDateTimeIST() + ". ";
-    sys += "Hamesha Google Search tool se aaj ka live rate, news ya fact batao. Profile: " + learnedProfile + ". ";
-    if (histCtx.length() > 0) sys += "Pichhli baatcheet: " + histCtx + " Is topic ko aage badhate hue jawab do. ";
-    sys += "Hinglish me chhota jawab do (max 22 words).";
+  String histCtx = "";
+  for (int i = 0; i < chatCount; i++) histCtx += chatHistory[i] + " | ";
 
-    String body = "{\"systemInstruction\":{\"parts\":[{\"text\":\"" + escapeJson(sys) + "\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"" + escapeJson(promptText) + "\"}";
-    if (b64Data != NULL && strlen(b64Data) > 10) body += ",{\"inlineData\":{\"mimeType\":\"" + String(mimeType) + "\",\"data\":\"" + String(b64Data) + "\"}}";
-    body += "]}],\"tools\":[{\"googleSearch\":{}}],\"generationConfig\":{\"maxOutputTokens\":260,\"temperature\":0.4}}";
+  String sys = "Tum Datuliya AI Robot ho. Aaj ki live tareekh: " + getLiveDateTimeIST() + ". ";
+  sys += "Hamesha Google Search tool se aaj ka live rate, news ya fact batao. Profile: " + learnedProfile + " ";
+  if (histCtx.length() > 0) sys += "Pichhli baatcheet: " + histCtx + " Is topic ko aage badhate hue jawab do. ";
+  sys += "Hinglish me chhote jawab do (max 22 words).";
 
-    int code = https.POST(body);
-    String res = https.getString();
-    https.end();
+  String prefix = "{\"systemInstruction\":{\"parts\":[{\"text\":\"" + escapeJson(sys) + "\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"" + escapeJson(promptText) + "\"}";
+  bool hasAudio = (b64Data != NULL && strlen(b64Data) > 10);
+  if (hasAudio) {
+    prefix += ",{\"inlineData\":{\"mimeType\":\"" + String(mimeType) + "\",\"data\":\"";
+  }
+  String suffix = hasAudio ? "\"}]}],\"tools\":[{\"googleSearch\":{}}],\"generationConfig\":{\"maxOutputTokens\":260,\"temperature\":0.4}}"
+                           : "}],\"tools\":[{\"googleSearch\":{}}],\"generationConfig\":{\"maxOutputTokens\":260,\"temperature\":0.4}}";
 
-    if (code == 200) {
-      String reply = extractFinalReply(res);
-      if (reply.length() < 2) reply = "Dobara boliye!";
-      String low = reply; low.toLowerCase();
-      if (low.indexOf("gate open") >= 0 || low.indexOf("darwaza khol") >= 0) setGateState(true);
-      if (low.indexOf("gate close") >= 0 || low.indexOf("darwaza band") >= 0) setGateState(false);
+  size_t pLen = prefix.length();
+  size_t bLen = hasAudio ? strlen(b64Data) : 0;
+  size_t sLen = suffix.length();
+  size_t totalLen = pLen + bLen + sLen;
 
-      pushChatHistory("Datuliya: " + reply);
-      Serial2.println(String(CMD_MEM_SAVE) + reply);
-      setFaceState(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply, true);
-      setMatrixSmile(matrix.Color(0, 255, 0));
-      playTone(780, 90); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1040, 120);
-      setFaceState(1, "DATULIYA JAWAB:", ST77XX_GREEN, reply, false);
-      followUpUntil = millis() + 8000;
-    } else {
-      String errDetail = extractFinalReply(res);
-      if (errDetail.length() < 2) errDetail = "HTTP " + String(code);
-      else errDetail = "E" + String(code) + ": " + errDetail;
-      setFaceState(2, "API ERR:", ST77XX_RED, errDetail, false);
-      playTone(280, 250); followUpUntil = 0;
-    }
+  // Build full JSON payload in 8MB PSRAM instead of internal SRAM
+  uint8_t* payload = (uint8_t*)ps_malloc(totalLen + 1);
+  if (!payload) payload = (uint8_t*)malloc(totalLen + 1);
+
+  int code = -1;
+  String res = "";
+  if (payload) {
+    memcpy(payload, prefix.c_str(), pLen);
+    if (hasAudio) memcpy(payload + pLen, b64Data, bLen);
+    memcpy(payload + pLen + bLen, suffix.c_str(), sLen);
+    payload[totalLen] = '\0';
+
+    // Free small Strings before POST
+    prefix = ""; suffix = ""; sys = ""; histCtx = "";
+
+    code = https.POST(payload, totalLen);
+    if (code > 0) res = https.getString();
+    free(payload);
+  }
+  https.end();
+
+  if (code == 200) {
+    String reply = extractFinalReply(res);
+    if (reply.length() < 2) reply = "Dobara boliye!";
+    String low = reply; low.toLowerCase();
+    if (low.indexOf("gate open") >= 0 || low.indexOf("darwaza khol") >= 0) setGateState(true);
+    if (low.indexOf("gate close") >= 0 || low.indexOf("darwaza band") >= 0) setGateState(false);
+
+    pushChatHistory("Datuliya: " + reply);
+    Serial2.println(String(CMD_MEM_SAVE) + reply);
+    setFaceState(1, "DATULIYA JAWAB", ST77XX_GREEN, reply, true);
+    setMatrixSmile(matrix.Color(0, 255, 0));
+    playTone(780, 90); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1040, 120);
+    setFaceState(1, "DATULIYA JAWAB", ST77XX_GREEN, reply, false);
+    followUpUntil = millis() + 8000;
+  } else {
+    String errDetail = extractFinalReply(res);
+    if (errDetail.length() < 2) errDetail = "HTTP " + String(code);
+    else errDetail = "E" + String(code) + ": " + errDetail;
+    setFaceState(2, "API ERR!", ST77XX_RED, errDetail, false);
+    playTone(200, 250); followUpUntil = 0;
   }
 }
 

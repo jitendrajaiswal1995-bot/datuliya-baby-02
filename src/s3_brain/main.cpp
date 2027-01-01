@@ -63,6 +63,8 @@ volatile bool triggerVoiceReq = false;
 volatile bool triggerAbcReq = false;
 volatile bool trigger123Req = false;
 volatile bool isBusyAudio = false;
+unsigned long lastEyeAnim = 0;
+int lastVuSent = -1;
 
 #define SAMPLE_RATE 8000
 #define NUM_SAMPLES 16000

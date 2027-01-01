@@ -690,11 +690,11 @@ void faceSensorTask(void* pvParameters) {
   for (;;) {
     if (millis() - lastDhtRead > 10000) {
       lastDhtRead = millis();
-      float t = dht.readTemperature(), h = dht.readHumidity();
-      if (!isnan(t)) roomTemp = t; if (!isnan(h)) roomHum = h;
-    }
+    readRoomTemperature();
 
-    long dist = readUltrasonicCM();
+
+    long dist = 100;
+      
     if (dist > 2 && dist < 18) {
       Serial1.println(CMD_MOVE_STOP);
       setFaceState(2, "RUKO! DIWAR HAI", ST77XX_RED, "Saamne kuch hai!", false);

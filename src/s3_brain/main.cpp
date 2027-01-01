@@ -453,8 +453,6 @@ String extractFinalReply(String json) {
 }
 
 void sendToGemini(String promptText, const char* mimeType, const char* b64Data) {
- 
-void sendToGemini(String promptText, const char* mimeType, const char* b64Data) {
   if (geminiKey.length() < 8) {
     setFaceState(2, "SET API KEY!", ST77XX_RED, "Chrome: http://" + WiFi.localIP().toString() + " me Key dalein!", false);
     playTone(300, 300); return;

@@ -764,7 +764,7 @@ void faceSensorTask(void* pvParameters) {
     vTaskDelay(pdMS_TO_TICKS(45));
   }
 }
-
+}
 void setup() {
   Serial.begin(115200);
   Serial1.begin(9600, SERIAL_8N1, S3_NODE_RX, S3_NODE_TX);

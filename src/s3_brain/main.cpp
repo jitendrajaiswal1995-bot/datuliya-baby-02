@@ -460,7 +460,7 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
 
   WiFiClientSecure client;
   client.setInsecure();
-  client.setBufferSizes(4096, 1024); // Save ~28KB Internal SRAM
+
 
   HTTPClient https;
   https.setTimeout(25000);

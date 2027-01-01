@@ -367,7 +367,8 @@ void setupWebServer() {
     h += "input,select{width:100%;padding:9px;margin:4px 0 10px;border-radius:6px;border:1px solid #333;background:#12141a;color:#fff;box-sizing:border-box;}";
     h += ".btn{display:inline-block;padding:9px 12px;border-radius:6px;text-decoration:none;font-weight:bold;color:#fff;margin:3px;}";
     h += "button{width:100%;background:#00c853;color:#fff;padding:12px;border:none;border-radius:8px;font-size:16px;font-weight:bold;}</style></head><body>";
-    h += "<h2>Datuliya AI Control</h2><p>Temp: <b>" + String(roomTemp,1) + "C</b> | Dist: <b>" + String(readUltrasonicCM()) + "cm</b></p>";
+    h += "<h2>Datuliya AI Control</h2><p>Temp: <b>" + String(roomTemp, 1) + " C</b> | Chassis: NodeMCU Active</p>";
+    
 
     h += "<div class='box'><h3>1. Gate, Kids Learning & Vision</h3>";
     h += "<a class='btn' style='background:#00b0ff;' href='/gate/open'>OPEN GATE</a>";

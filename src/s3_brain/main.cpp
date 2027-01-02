@@ -29,6 +29,8 @@
 #define S3_GYRO_SCL 47
 #define S3_DS18B20_PIN 13
 #define S3_TOUCH_VISION 13
+#define S3_BACK_TRIG 38
+#define S3_BACK_ECHO 3
 
 // Manual Settings (Saved in Flash via Chrome)
 String wifiSsid = "realme narzo 60 X", wifiPass = "087654821", geminiKey = "";
@@ -113,6 +115,9 @@ void setupSensors() {
   if (t > -50.0 && t < 120.0) roomTemp = t;
 
   Wire.begin(S3_GYRO_SDA, S3_GYRO_SCL);
+  pinMode(S3_BACK_TRIG, OUTPUT);
+pinMode(S3_BACK_ECHO, INPUT);
+  
   Wire.beginTransmission(0x68); Wire.write(0x6B); Wire.write(0); Wire.endTransmission(true);
 }
 

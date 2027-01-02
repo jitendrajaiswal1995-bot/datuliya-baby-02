@@ -580,6 +580,13 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
     setFaceState(1, "DATULIYA JAWAB", ST77XX_GREEN, reply, true);
     setMatrixSmile(matrix.Color(0, 255, 0));
     playTone(780, 90); vTaskDelay(pdMS_TO_TICKS(30)); playTone(1040, 120);
+    if (low.indexOf("aage") >= 0 || low.indexOf("forward") >= 0) Serial1.println(CMD_MOVE_FWD);
+else if (low.indexOf("peeche") >= 0 || low.indexOf("back") >= 0) Serial1.println(CMD_MOVE_BACK);
+else if (low.indexOf("baayein") >= 0 || low.indexOf("left") >= 0) Serial1.println(CMD_MOVE_LEFT);
+else if (low.indexOf("daayein") >= 0 || low.indexOf("right") >= 0) Serial1.println(CMD_MOVE_RIGHT);
+else if (low.indexOf("ruk") >= 0 || low.indexOf("stop") >= 0) Serial1.println(CMD_MOVE_STOP);
+speakDonaldDuck(reply);
+    
     setFaceState(1, "DATULIYA JAWAB", ST77XX_GREEN, reply, false);
     followUpUntil = millis() + 8000;
   } else {

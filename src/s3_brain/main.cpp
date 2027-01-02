@@ -507,7 +507,7 @@ void sendToGemini(String promptText, const char* mimeType, const char* b64Data) 
     url = customApiUrl;
     if (url.indexOf("key=") < 0) url += (url.indexOf('?') >= 0 ? "&key=" : "?key=") + geminiKey;
   } else {
-    url = "https://googleapis.com" + geminiKey;
+    https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=
   }
 
   if (!https.begin(client, url)) {
